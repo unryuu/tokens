@@ -114,7 +114,7 @@
 (() => {
   const data = JSON.parse(document.getElementById('usage-data').textContent);
   const $ = s => document.querySelector(s);
-  const NAMES = {claude:'Claude', codex:'Codex', workbuddy:'WorkBuddy', codebuddy:'CodeBuddy'};
+  const NAMES = {claude:'Claude', codex:'Codex', workbuddy:'WorkBuddy', codebuddy:'CodeBuddy', antigravity:'Antigravity'};
   const color = app => `var(--app-${app}, var(--bar))`;
   const esc = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const modelLabel = model => model === 'unknown' ? '未知模型' : model === 'conflicting' ? '模型信息冲突' : model;

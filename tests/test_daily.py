@@ -10,6 +10,49 @@ import backup
 
 
 class DailyTests(unittest.TestCase):
+    def test_antigravity_transcript_copies_and_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            snapshot = root/'backups/latest'
+            older = root/'backups/older'
+            first = '11111111-1111-4111-8111-111111111111'
+            second = '22222222-2222-4222-8222-222222222222'
+            response = dict(type='PLANNER_RESPONSE', source='MODEL', status='DONE',
+                            step_index=1, created_at='2026-10-21T16:00:00Z',
+                            model='test-model', input_tokens=10, cache_read_tokens=90,
+                            output_tokens=5)
+
+            def transcript(folder, source_root, session, name, rows):
+                relative = Path(source_root)/session/'.system_generated/logs'/name
+                path = folder/relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(''.join(json.dumps(row)+'\n' for row in rows), encoding='utf-8')
+                return dict(app='antigravity', path=relative.as_posix(),
+                            source=relative.as_posix(), sha256=backup.digest(path))
+
+            latest = {'files': [
+                transcript(snapshot, 'desktop', first, 'transcript.jsonl',
+                           [response, {**response, 'step_index': 2, 'status': 'ERROR'}]),
+                transcript(snapshot, 'copied', first, 'transcript_full.jsonl', [response]),
+                transcript(snapshot, 'desktop', first, 'chunks/transcript/00000000.jsonl',
+                           [{**response, 'step_index': 99}]),
+            ]}
+            historical = {'files': [
+                transcript(older, 'cli', second, 'transcript.jsonl', [response]),
+                transcript(older, 'desktop', first, 'transcript.jsonl',
+                           [{**response, 'created_at': None, 'output_tokens': 1}]),
+            ]}
+            (older/'manifest.json').write_text(json.dumps(historical), encoding='utf-8')
+            events, errors, _, _ = daily.collect_history(root, snapshot, latest, backup.records)
+            self.assertEqual(errors, [])
+            self.assertEqual(len(events), 2)
+            self.assertEqual(daily.aggregate(events, by_model=True), [dict(
+                date='2026-10-22', app='antigravity', model='test-model', calls=2,
+                input_tokens=200, output_tokens=10, cache_read_tokens=180,
+                cache_write_tokens=0, total_tokens=210, input_output_total_tokens=210)])
+            daily.write_local(root, root/'report', events)
+            self.assertEqual(daily.load_events([root/'.local/events.csv']), events)
+
     def test_timezone_and_invalid_timestamps(self):
         self.assertEqual(daily.day('2026-10-21T16:00:00Z'),'2026-10-22')
         self.assertEqual(daily.day(1792598400000),'2026-10-22')

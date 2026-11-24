@@ -10,6 +10,8 @@ import uuid
 
 TZ = dt.timezone(dt.timedelta(hours=8))
 FIELDS = ['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'total_tokens']
+USAGE_APPS = {'claude', 'codex', 'workbuddy', 'codebuddy', 'antigravity'}
+ANTIGRAVITY_TRANSCRIPTS = {'transcript.jsonl', 'transcript_full.jsonl'}
 LEGACY_EVENT_FIELDS = ['event_id', 'date', 'app'] + FIELDS
 EVENT_FIELDS = ['event_id', 'date', 'app', 'model'] + FIELDS
 DAILY_FIELDS = ['date', 'app', 'calls'] + FIELDS + ['input_output_total_tokens']
@@ -66,6 +68,10 @@ def normalized(app, usage):
     if app == 'claude':
         out['input_tokens'] += out['cache_read_tokens'] + out['cache_write_tokens']
         out['total_tokens'] = out['input_tokens'] + out['output_tokens']
+    elif app == 'antigravity':
+        out['cache_read_tokens'] = n('cache_read_tokens')
+        out['input_tokens'] += out['cache_read_tokens']
+        out['total_tokens'] = out['input_tokens'] + out['output_tokens']
     else: out['total_tokens'] = n('total_tokens') or out['input_tokens'] + out['output_tokens']
     return out
 
@@ -82,6 +88,18 @@ def combine(old, new):
     return result
 
 
+def antigravity_session(source):
+    parts = str(source).replace('\\', '/').split('/')
+    if len(parts) < 4 or parts[-3:-1] != ['.system_generated', 'logs']:
+        return None
+    if parts[-1].removesuffix('.zst') not in ANTIGRAVITY_TRANSCRIPTS:
+        return None
+    try:
+        return str(uuid.UUID(parts[-4]))
+    except ValueError:
+        return None
+
+
 def collect(snapshot, manifest, read_records):
     events = {}; errors = []; coverage = collections.Counter(); codex_ids = set()
     import_ids = set()
@@ -92,8 +110,10 @@ def collect(snapshot, manifest, read_records):
     coverage['claude_imported_codex_threads'] = len(import_ids)
     for entry in manifest['files']:
         p = snapshot / entry['path']; app = entry['app']
-        if app not in {'claude','codex','workbuddy','codebuddy'}: continue
+        if app not in USAGE_APPS: continue
         if not p.name.endswith(('.jsonl', '.jsonl.zst')) or '/traces/' in str(entry['source']).replace('\\','/'): continue
+        antigravity_id = antigravity_session(entry['source']) if app == 'antigravity' else None
+        if app == 'antigravity' and antigravity_id is None: continue
         previous = {}; current_model = UNKNOWN_MODEL
         sid = p.name.removesuffix('.zst').removesuffix('.jsonl')[-36:]
         if app == 'codex' and p.name.startswith('rollout-'): codex_ids.add(sid)
@@ -127,6 +147,17 @@ def collect(snapshot, manifest, read_records):
                 identity = [timestamp, info]
                 usage = delta
                 model = model_name(payload.get('model') or info.get('model') or current_model)
+            elif app == 'antigravity':
+                if row.get('type') != 'PLANNER_RESPONSE' or row.get('source') != 'MODEL' or row.get('status') != 'DONE':
+                    continue
+                step = row.get('step_index')
+                if type(step) is not int or step < 0:
+                    coverage['antigravity_usage_rows_without_step'] += 1
+                    continue
+                identity = [antigravity_id, step]
+                timestamp = row.get('created_at')
+                model = model_name(row.get('model'))
+                usage = row
             else:
                 message = row.get('message') or {}
                 if not isinstance(message,dict): continue
@@ -155,17 +186,21 @@ def collect(snapshot, manifest, read_records):
 
 def collect_history(root, snapshot, manifest, read_records):
     events, errors, coverage, ids = collect(snapshot,manifest,read_records)
-    seen = {e['sha256'] for e in manifest['files'] if 'sha256' in e}
+    def file_identity(entry):
+        session = antigravity_session(entry['source']) if entry['app'] == 'antigravity' else None
+        return entry['sha256'], session
+    seen = {file_identity(e) for e in manifest['files'] if 'sha256' in e}
     for path in sorted((root/'backups').glob('*/manifest.json')):
         if path.parent == snapshot:continue
         older = json.loads(path.read_text(encoding='utf-8'))
         selected = []
         for entry in older['files']:
-            if entry['app'] not in {'claude','codex','workbuddy','codebuddy'}:continue
+            if entry['app'] not in USAGE_APPS:continue
             if not entry['path'].endswith(('.jsonl','.jsonl.zst')):continue
-            sha=entry['sha256']
-            if sha in seen:continue
-            seen.add(sha);selected.append(entry)
+            identity = file_identity(entry)
+            if entry['app'] == 'antigravity' and identity[1] is None: continue
+            if identity in seen:continue
+            seen.add(identity);selected.append(entry)
         if not selected:continue
         more, problems, _, _ = collect(path.parent,{'files':selected},read_records)
         coverage['historical_file_versions_read'] += len(selected)
@@ -206,7 +241,7 @@ def load_events(paths):
                 row['model'] = model_name(row.get('model'))
                 if len(row['event_id']) != 64 or any(c not in '0123456789abcdef' for c in row['event_id']):
                     raise ValueError(f'Invalid event ID: {path}')
-                if row['app'] not in {'claude','codex','workbuddy','codebuddy'}: raise ValueError('Invalid app')
+                if row['app'] not in USAGE_APPS: raise ValueError('Invalid app')
                 if row['date'] != 'unknown': dt.date.fromisoformat(row['date'])
                 for field in FIELDS:
                     row[field] = int(row[field])

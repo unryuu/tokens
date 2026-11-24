@@ -21,7 +21,9 @@ Windows 的安装目标改为 `.venv\Scripts\python.exe`。如果本机没有 uv
  {"app":"other-agent","path":"D:/agent/transcripts","suffixes":[".jsonl"]}]
 ```
 
-`app` 为 claude / codex / workbuddy / codebuddy 时进入对应解析器，其他标签只备份。遇到新格式，先检查记录结构再扩充解析器及测试，不能把所有 `usage` 字段简单相加。不要用文件修改日期代替调用日期。
+`app` 为 claude / codex / workbuddy / codebuddy / antigravity 时进入对应解析器，其他标签只备份。遇到新格式，先检查记录结构再扩充解析器及测试，不能把所有 `usage` 字段简单相加。不要用文件修改日期代替调用日期。
+
+Antigravity 桌面版和 `agy` 默认备份各自的会话库、摘要库与 `brain` 会话附件。统计只读取顶层 transcript / transcript_full 中已完成的模型回复，用日志的 `created_at` 和模型名归类，输入量包含独立记录的缓存读取。按原始会话 UUID 和步骤号去重。迁移或补扫旧副本时保留原始会话目录结构；数据库及分块日志保留为备份，统计以顶层日志覆盖范围为准。
 
 ## 每次备份
 

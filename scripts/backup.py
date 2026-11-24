@@ -91,8 +91,10 @@ def discover():
     for base in [HOME / '.gemini', HOME / '.qwen']:
         add('gemini', base / 'tmp', {'.json', '.jsonl'})
     add('doubao-work', support / 'DoubaoWork/Default/.doubaowork/agent_mode/workspace/.sessions', {'.jsonl', '.json', '.md'})
-    add('antigravity', HOME / '.gemini/antigravity/conversations')
-    add('antigravity', HOME / '.gemini/antigravity/conversation_summaries.db')
+    for base in [HOME / '.gemini/antigravity', HOME / '.gemini/antigravity-cli']:
+        add('antigravity', base / 'conversations', {'.db', '.pb'})
+        add('antigravity', base / 'conversation_summaries.db')
+        add('antigravity', base / 'brain')
     for app in ['Code', 'Code - Insiders', 'Cursor', 'Windsurf', 'Antigravity']:
         for sub in ['globalStorage', 'workspaceStorage']:
             base = support / app / 'User' / sub
@@ -297,6 +299,7 @@ def usage_report(snapshot, manifest):
                  'Codex: first observed last_token_usage, then differences of cumulative counters; identical timestamp+usage events across copied/forked histories counted once. Cached input and reasoning output are subsets, not added again.',
                  'Codex database counters may inherit parent usage. They are reported separately, never added to JSONL usage.',
                  'WorkBuddy: recorded total_tokens (cache read is included in input); traces are preserved but excluded from totals.',
+                 'Antigravity desktop and CLI: completed model responses in exported transcripts; input includes cache reads.',
                  'Conversation files and detailed reports stay local. Publishing exports only hashed event IDs, dates, app/model labels and counters.']}
     report_dir = ROOT / 'reports' / snapshot.name; report_dir.mkdir(parents=True, exist_ok=True)
     daily.write_local(ROOT, report_dir, events)
