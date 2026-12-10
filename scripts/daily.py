@@ -1,4 +1,5 @@
 """Usage events contain only hashed identities, dates, app/model labels and counters."""
+from contextlib import nullcontext
 import collections
 import csv
 import datetime as dt
@@ -100,12 +101,23 @@ def antigravity_session(source):
         return None
 
 
-def collect(snapshot, manifest, read_records):
+def collect(snapshot, manifest, read_records, materialize=None, open_entry=None):
+    if materialize is None:
+        materialize = lambda folder, entry: nullcontext(folder / entry['path'])
+
+    def entry_records(entry):
+        if open_entry and 'chunks' in entry and entry['path'].endswith('.jsonl'):
+            yield from read_records(snapshot / entry['path'], errors, stream=open_entry(entry))
+            return
+        with materialize(snapshot, entry) as path:
+            yield from read_records(path, errors)
+
     events = {}; errors = []; coverage = collections.Counter(); codex_ids = set()
     import_ids = set()
     for e in manifest['files']:
         if Path(e['path']).name == 'external_agent_session_imports.json':
-            data = json.loads((snapshot/e['path']).read_text(encoding='utf-8'))
+            with materialize(snapshot, e) as path:
+                data = json.loads(path.read_text(encoding='utf-8'))
             import_ids.update(x['imported_thread_id'] for x in data.get('records', []))
     coverage['claude_imported_codex_threads'] = len(import_ids)
     for entry in manifest['files']:
@@ -117,7 +129,7 @@ def collect(snapshot, manifest, read_records):
         previous = {}; current_model = UNKNOWN_MODEL
         sid = p.name.removesuffix('.zst').removesuffix('.jsonl')[-36:]
         if app == 'codex' and p.name.startswith('rollout-'): codex_ids.add(sid)
-        for row in read_records(p, errors):
+        for row in entry_records(entry):
             timestamp = row.get('timestamp'); payload = row.get('payload') or {}
             if app == 'codex':
                 if row.get('type') == 'turn_context':
@@ -184,8 +196,8 @@ def collect(snapshot, manifest, read_records):
     return events, errors, coverage, codex_ids
 
 
-def collect_history(root, snapshot, manifest, read_records):
-    events, errors, coverage, ids = collect(snapshot,manifest,read_records)
+def collect_history(root, snapshot, manifest, read_records, materialize=None, open_entry=None):
+    events, errors, coverage, ids = collect(snapshot,manifest,read_records,materialize,open_entry)
     def file_identity(entry):
         session = antigravity_session(entry['source']) if entry['app'] == 'antigravity' else None
         return entry['sha256'], session
@@ -202,7 +214,7 @@ def collect_history(root, snapshot, manifest, read_records):
             if identity in seen:continue
             seen.add(identity);selected.append(entry)
         if not selected:continue
-        more, problems, _, _ = collect(path.parent,{'files':selected},read_records)
+        more, problems, _, _ = collect(path.parent,{'files':selected},read_records,materialize,open_entry)
         coverage['historical_file_versions_read'] += len(selected)
         errors.extend(problems)
         for eid,event in more.items():events[eid]=combine(events.get(eid),event)
@@ -259,13 +271,19 @@ def write_local(root, report_dir, events):
     write_csv(report_dir/'daily-model.csv',MODEL_DAILY_FIELDS,aggregate(events,by_model=True))
 
 
-def export(root):
+def local_device(root):
     local = root/'.local'; local.mkdir(exist_ok=True)
     path = local/'device.json'
     if path.exists(): device = json.loads(path.read_text(encoding='utf-8'))
     else:
         device = {'device_id':str(uuid.uuid4()),'platform':platform.system(),'timezone':'UTC+08:00'}
         path.write_text(json.dumps(device,indent=2)+'\n',encoding='utf-8')
+    return device
+
+
+def export(root):
+    local = root / '.local'
+    device = local_device(root)
     destination = root/'statistics/devices'/device['device_id']
     prior_metadata=destination/'device.json'
     if prior_metadata.exists() and json.loads(prior_metadata.read_text(encoding='utf-8')).get('rules_version') != RULES_VERSION:

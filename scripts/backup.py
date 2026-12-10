@@ -14,6 +14,8 @@ import sqlite3
 import sys
 import subprocess
 import time
+import tempfile
+import portable
 import daily
 import storage
 
@@ -230,9 +232,65 @@ def backup():
     return snapshot, manifest
 
 
-def records(path, errors):
+
+def portable_backup(archive, device):
+    stamp = dt.datetime.now(daily.TZ).strftime('%Y%m%d-%H%M%S-%f')
+    sources, probes = discover()
+    previous = portable.latest(device)[1] if (device / 'backups/LATEST').exists() else {'files': []}
+    entries, errors = [], []
+    incremental = {'reused_files': 0, 'reused_bytes': 0, 'new_bytes': 0}
+
+    def add(app, source, path, saved, method):
+        stored, added, changed = archive.store(saved)
+        entries.append({'app': app, 'source': source, 'path': path, **stored,
+                        'method': method, 'source_changed_during_copy': changed})
+        incremental['reused_files'] += added == 0
+        incremental['reused_bytes'] += stored['bytes'] - added
+        incremental['new_bytes'] += added
+
+    for app, source in sources:
+        try:
+            if source.is_relative_to(HOME):
+                relative = source.relative_to(HOME)
+            else:
+                anchor = source.anchor.replace(':', '').replace('\\', '_').replace('/', '_')
+                relative = Path('_external', anchor, *source.parts[1:])
+            path = (Path('files') / relative).as_posix()
+            if source.suffix in {'.sqlite', '.db', '.vscdb'}:
+                with tempfile.TemporaryDirectory(prefix='agent-sqlite-') as folder:
+                    temporary = Path(folder) / source.name
+                    method, _ = copy_file(source, temporary)
+                    add(app, str(source), path, temporary, method)
+                    for part in walk(Path(folder)):
+                        if part != temporary:
+                            part_path = (Path(path).parent / part.relative_to(folder)).as_posix()
+                            add('sqlite-raw-bundle', 'recovery-copy', part_path, part, 'sqlite-recovery-bundle')
+            else:
+                add(app, str(source), path, source, 'raw-bytes')
+        except Exception as error:
+            errors.append({'source': str(source), 'error': str(error)})
+    if errors:
+        raise RuntimeError(json.dumps(errors, ensure_ascii=False))
+    present = {e['source'] for e in entries}
+    paths = {e['path'] for e in entries}
+    if len(paths) != len(entries):
+        raise RuntimeError('Multiple sources map to the same archive path')
+    for entry in previous['files']:
+        if entry['source'] != 'recovery-copy' and entry['source'] not in present and entry['path'] not in paths:
+            entries.append(entry)
+            incremental['reused_files'] += 1
+            incremental['reused_bytes'] += entry['bytes']
+    manifest = {'created_at': stamp, 'files': entries, 'errors': [],
+                'probes': probes, 'incremental': incremental}
+    archive.verify([manifest])
+    snapshot = portable.commit(device, stamp, manifest)
+    portable.mark_latest(device, stamp)
+    print(f'Backup: {snapshot}; files={len(entries)}; errors=0', flush=True)
+    return snapshot, manifest
+
+def records(path, errors, stream=None):
     process = None
-    if path.name.endswith('.jsonl.zst'):
+    if stream is None and path.name.endswith('.jsonl.zst'):
         zstd = shutil.which('zstd') or ('/opt/homebrew/bin/zstd' if Path('/opt/homebrew/bin/zstd').exists() else None)
         if zstd:
             process = subprocess.Popen([zstd, '-dc', str(path)], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -248,7 +306,7 @@ def records(path, errors):
                     stream = io.BufferedReader(zstandard.ZstdDecompressor().stream_reader(path.open('rb')))
                 except ImportError:
                     raise RuntimeError('Reading .jsonl.zst requires zstd, Python compression.zstd, or the zstandard package.')
-    else:
+    elif stream is None:
         stream = path.open('rb')
     try:
         for lineno, line in enumerate(stream, 1):
@@ -265,8 +323,10 @@ def records(path, errors):
             if process.wait() != 0: raise RuntimeError('zstd decompression failed: ' + error.decode(errors='replace'))
 
 
-def usage_report(snapshot, manifest):
-    events, malformed, coverage, codex_ids = daily.collect_history(ROOT, snapshot, manifest, records)
+def usage_report(snapshot, manifest, archive=None, device=None):
+    materialize = archive.materialize if archive else lambda folder, entry: contextlib.nullcontext(folder / entry['path'])
+    events, malformed, coverage, codex_ids = daily.collect_history(device or ROOT, snapshot, manifest, records, materialize, archive.open if archive else None)
+    entries_by_path = {portable.relative(e['path']): e for e in manifest['files']}
     totals = collections.defaultdict(collections.Counter)
     dates = []
     for event in events.values():
@@ -275,12 +335,12 @@ def usage_report(snapshot, manifest):
     db_summary = []
     for entry in manifest['files']:
         if not (Path(entry['source']).name.startswith('state_') and Path(entry['source']).suffix=='.sqlite'): continue
-        with sqlite3.connect((snapshot/entry['path']).resolve().as_uri()+'?mode=ro&immutable=1',uri=True) as c:
+        with materialize(snapshot, entry) as state, contextlib.closing(sqlite3.connect(state.resolve().as_uri()+'?mode=ro&immutable=1',uri=True)) as c:
             rows = c.execute('select id,model_provider,tokens_used,rollout_path from threads').fetchall()
-        history_path = (snapshot/entry['path']).parent/'thread_history_1.sqlite'
+        history_key = (Path(portable.relative(entry['path'])).parent / 'thread_history_1.sqlite').as_posix()
         history_ids = set()
-        if history_path.exists():
-            with sqlite3.connect(history_path.resolve().as_uri()+'?mode=ro&immutable=1',uri=True) as hc:
+        if history_key in entries_by_path:
+            with materialize(snapshot, entries_by_path[history_key]) as history, contextlib.closing(sqlite3.connect(history.resolve().as_uri()+'?mode=ro&immutable=1',uri=True)) as hc:
                 history_ids = {r[0] for r in hc.execute('select distinct thread_id from thread_items')}
         db_summary.append({'threads_with_database_items':len(history_ids),
             'threads_without_any_local_transcript':sum(r[0] not in codex_ids | history_ids for r in rows),
@@ -322,6 +382,8 @@ def usage_report(snapshot, manifest):
         f'JSONL 无法解析的行：{len(malformed)}（详见 usage.json，可能是仍在写入的末行）。']
     for db in db_summary:
         lines += ['',f'Codex 数据库有 {db["threads"]} 个会话，其中 {db["threads_without_jsonl"]} 个没有现存 JSONL（含压缩归档）；其中 {db["threads_without_any_local_transcript"]} 个在对话数据库中也没有内容。数据库累计计数为 {db["stored_counter_sum_not_added_to_total"]:,}；缺少 JSONL 的会话计数为 {db["without_jsonl_stored_counter_sum_not_added"]:,}。这些计数可能含继承上下文，不并入上表。对话内容另存于 thread_history_1.sqlite。']
+    if archive:
+        lines = [line.replace('原文按源路径存放在快照 files/ 下', '原文分块保存在 U 盘，可使用 --restore 恢复') for line in lines]
     (report_dir / '报告.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
     print(json.dumps({'report':str(report_dir),'tokens':result['observed_total_tokens'], 'usage':result['usage'], 'codex_database':db_summary},ensure_ascii=False),flush=True)
     return result
@@ -335,12 +397,18 @@ def verify(snapshot, manifest):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--scan', action='store_true', help='Discover sources without copying logs; write private reports/discovery.json')
+    parser.add_argument('--scan', action='store_true', help='Discover sources and write a private report')
     parser.add_argument('--publish-stats',action='store_true',help='Explicitly write sanitized statistics into tracked statistics/; does not push Git')
     parser.add_argument('--merge-stats',action='store_true',help='Merge published devices by hashed event identity')
     parser.add_argument('--compact',action='store_true',help='Deduplicate identical old backup files with hardlinks, preserving every snapshot')
     parser.add_argument('--verify', action='store_true', help='Verify latest snapshot without backing up')
     parser.add_argument('--report', action='store_true', help='Recompute latest usage report')
+    parser.add_argument('--init-portable', type=Path, help='Migrate this device into an empty portable archive folder')
+    parser.add_argument('--attach-portable', type=Path, help='Use an existing archive for this device')
+    parser.add_argument('--restore', type=Path, help='Restore into a new directory')
+    parser.add_argument('--snapshot', help='Portable snapshot name for verification or restore')
+    parser.add_argument('--file', help='Restore only this manifest path')
+    parser.add_argument('--latest-report', action='store_true', help='Print latest report path')
     args = parser.parse_args()
     if args.scan:
         files, probes = discover()
@@ -352,16 +420,59 @@ def main():
         print(json.dumps({'files': len(files), 'by_app': dict(collections.Counter(app for app, _ in files)),
                           'report': str(destination)}, ensure_ascii=False))
         return 0
-    if args.compact:
-        print(json.dumps(storage.compact(ROOT,digest)));return 0
     if args.merge_stats:
         print(json.dumps(daily.merge(ROOT)));return 0
-    if args.verify or args.report or args.publish_stats:
-        snapshot = ROOT/'backups'/(ROOT/'backups/LATEST').read_text(encoding='utf-8').strip()
-        manifest = json.loads((snapshot/'manifest.json').read_text(encoding='utf-8'))
-    else: snapshot, manifest = backup()
-    verify(snapshot, manifest)
-    if not args.verify or args.report: usage_report(snapshot, manifest)
+    if args.init_portable or args.attach_portable:
+        identity = daily.local_device(ROOT)['device_id']
+        if args.init_portable:
+            archive = portable.Archive.initialize(args.init_portable)
+        else:
+            archive = portable.Archive(args.attach_portable.resolve())
+        device = archive.device(identity)
+        if (ROOT / 'backups/LATEST').exists():
+            portable.migrate(archive, device, ROOT, daily.collect_history, records)
+            if portable.migrate(archive, device, ROOT, daily.collect_history, records):
+                raise RuntimeError('Repeat migration unexpectedly wrote new chunks')
+        portable.configure(ROOT, archive, identity)
+        return 0
+    archive, device = portable.Archive.configured(ROOT)
+    if args.latest_report:
+        snapshot, _ = portable.latest(device or ROOT)
+        print(ROOT / 'reports' / snapshot.name / '报告.md')
+        return 0
+    if args.compact:
+        if archive:
+            print('U 盘备份已按内容分块去重。');return 0
+        print(json.dumps(storage.compact(ROOT,digest)));return 0
+    reading = args.verify or args.report or args.publish_stats or args.restore
+    if args.snapshot and (not archive or not (args.verify or args.restore) or args.report or args.publish_stats):
+        parser.error('--snapshot requires a portable --verify or --restore')
+    if args.file and not args.restore:
+        parser.error('--file requires --restore')
+    if reading:
+        if args.snapshot:
+            name = portable.relative(args.snapshot)
+            if name != args.snapshot or '/' in name or name == '.':
+                parser.error('Invalid snapshot name')
+            snapshot = device / 'backups' / name
+            manifest = portable.load(snapshot / 'manifest.json')
+        else:
+            snapshot, manifest = portable.latest(device or ROOT)
+    elif archive:
+        snapshot, manifest = portable_backup(archive, device)
+    else:
+        snapshot, manifest = backup()
+    if args.restore:
+        if not archive:
+            parser.error('--restore requires a portable archive')
+        archive.restore(manifest, args.restore, portable.relative(args.file) if args.file else None)
+        print(f'Restored to {args.restore.resolve()}');return 0
+    if not archive:
+        verify(snapshot, manifest)
+    elif args.verify:
+        archive.verify([manifest] if args.snapshot else (portable.load(p) for p in portable.snapshots(device)))
+    if not args.verify or args.report:
+        usage_report(snapshot, manifest, archive, device)
     if args.publish_stats:
         if manifest['errors']:raise RuntimeError('Backup contains errors; inspect the local report before publishing')
         print('Published sanitized statistics locally:',daily.export(ROOT))
@@ -370,4 +481,10 @@ def main():
         return 1
     return 0
 
-if __name__ == '__main__': sys.exit(main())
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except (OSError, RuntimeError, ValueError) as error:
+        print(f'备份失败：{error}', file=sys.stderr)
+        sys.exit(1)

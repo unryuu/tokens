@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import string
 import sys
+import portable
 from dataclasses import dataclass
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,12 +72,15 @@ class Session:
     title: str
     last_timestamp: str
     live: bool = True
+    archived: object = None
+    size: int = 0
 
 
-def session_info(path, live=True, title_override=None):
+def session_info(path, live=True, title_override=None, stream=None, sidecar_data=None):
     """Inspect metadata without loading tool payloads or binary attachments."""
     title, session_id, last = '', '', ''
-    with path.open('rb') as stream:
+    on_disk = stream is None
+    with (stream if stream is not None else path.open('rb')) as stream:
         for line in stream:
             # JSONL keys vary in order; only title/message records matter here.
             if not any(key in line for key in (b'"custom-title"', b'"sessionId"')):
@@ -94,9 +98,9 @@ def session_info(path, live=True, title_override=None):
             if row.get('type') in {'user', 'assistant'}:
                 last = max(last, timestamp(row.get('timestamp')) or '')
     sidecar = path.with_suffix('')/'custom-title.json'
-    if sidecar.is_file() and not sidecar.is_symlink():
+    if sidecar_data is not None or (on_disk and sidecar.is_file() and not sidecar.is_symlink()):
         try:
-            custom = json.loads(sidecar.read_text(encoding='utf-8'))
+            custom = json.loads(sidecar_data if sidecar_data is not None else sidecar.read_text(encoding='utf-8'))
             title = custom.get('customTitle') or custom.get('title') or title
         except (ValueError, OSError):
             pass
@@ -153,6 +157,30 @@ def discover(root=ROOT, home=None, extra_roots=(), environ=None):
         session = session_info(path, live)
         if session:
             sessions.append(session)
+    archive, device = portable.Archive.configured(root)
+    if archive:
+        inspected = set()
+        for manifest_path in reversed(portable.snapshots(device)):
+            manifest = portable.load(manifest_path)
+            entries = {e['path']: e for e in manifest['files'] if e['app'] == 'claude'}
+            for name, entry in entries.items():
+                path = Path(name)
+                if path.suffix != '.jsonl' or 'subagents' in path.parts:
+                    continue
+                title_entry = entries.get((path.with_suffix('') / 'custom-title.json').as_posix())
+                key = (name, entry['sha256'], title_entry and title_entry['sha256'])
+                if key in inspected:
+                    continue
+                inspected.add(key)
+                sidecar = None
+                if title_entry:
+                    with archive.open(title_entry) as stream:
+                        sidecar = stream.read()
+                session = session_info(manifest_path.parent / path, False, stream=archive.open(entry), sidecar_data=sidecar)
+                if session:
+                    session.archived = (archive, entry, entries)
+                    session.size = entry['bytes']
+                    sessions.append(session)
     return sessions
 
 
@@ -162,7 +190,7 @@ def group_sessions(sessions):
         grouped[session.session_id].append(session)
     # Current originals take precedence over snapshots; archived-only sessions
     # use the latest recorded message time, then the most complete byte length.
-    return [max(copies, key=lambda s: (s.live, s.last_timestamp, s.source.stat().st_size, str(s.source)))
+    return [max(copies, key=lambda s: (s.live, s.last_timestamp, (s.size if s.archived else s.source.stat().st_size), str(s.source)))
             for copies in grouped.values()]
 
 
@@ -335,7 +363,12 @@ def copy_companions(source, output, warnings):
 
 
 def export_session(session, root=ROOT, output=None):
-    data = captured_bytes(session.source)
+    if session.archived:
+        archive, entry, entries = session.archived
+        with archive.open(entry) as stream:
+            data = stream.read()
+    else:
+        data = captured_bytes(session.source)
     rows, warnings = read_rows(data)
     ids = {str(r['sessionId']) for _, r in rows if r.get('sessionId')}
     if ids != {session.session_id}:
@@ -358,7 +391,16 @@ def export_session(session, root=ROOT, output=None):
     raw = output/'原始记录'/session.source.name
     raw.parent.mkdir()
     raw.write_bytes(data)
-    copy_companions(session.source, output, transcript.warnings)
+    if session.archived:
+        prefix = Path(entry['path']).with_suffix('').as_posix() + '/'
+        for name, companion in entries.items():
+            if name.startswith(prefix):
+                target = output / '原始记录/会话附件' / portable.relative(name[len(prefix):])
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open('xb') as stream:
+                    archive.reconstruct(companion, stream)
+    else:
+        copy_companions(session.source, output, transcript.warnings)
     renderer = make_renderer(transcript)
     dates = [item['time'] for item in transcript.dialogue if item['time'] != '时间未记录']
     date_range = [min(dates), max(dates)] if dates else []
@@ -441,7 +483,7 @@ def main(argv=None):
         print(json.dumps({'directory':str(output.resolve()), 'title':manifest['title'], 'counts':manifest['counts'],
                           'embedded_images':manifest['embedded_images'], 'warnings':manifest['warnings'], 'status':'complete'}, ensure_ascii=False))
         return 0
-    except (OSError, ValueError) as error:
+    except (OSError, RuntimeError, ValueError) as error:
         print('导出失败：'+str(error), file=sys.stderr)
         return 1
 
