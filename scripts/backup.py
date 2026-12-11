@@ -18,6 +18,7 @@ import tempfile
 import portable
 import daily
 import storage
+import git_stats
 
 ROOT = Path(__file__).resolve().parents[1]
 HOME = Path.home()
@@ -380,6 +381,15 @@ def usage_report(snapshot, manifest, archive=None, device=None):
         '标准化输入已包含缓存写入和读取，缓存列是输入的子项；推理输出不重复相加。',
         '原文按源路径存放在快照 files/ 下；manifest.json 包含源路径、SHA-256 和复制状态。SQLite 使用一致性快照，原始 JSONL 不改写。',
         f'JSONL 无法解析的行：{len(malformed)}（详见 usage.json，可能是仍在写入的末行）。']
+    try:
+        git_result = git_stats.write_report(ROOT, report_dir)
+        if git_result is not None:
+            lines += ['', f'Git 统计见 Git年度统计.md：今年非合并提交 {git_result["commits_by_year"].get(str(git_result["year"]), 0):,} 次；当前主线代码约 {git_result["code_lines"]:,} 行。']
+            if git_result['errors']:
+                lines.append(f'Git 统计有 {len(git_result["errors"])} 个仓库未能完整读取，详见 Git年度统计.md。')
+    except (OSError, RuntimeError, ValueError, KeyError) as error:
+        lines += ['', f'Git 统计生成失败：{error}；对话备份和 token 统计不受影响。']
+        print(f'Git 统计生成失败：{error}', file=sys.stderr)
     for db in db_summary:
         lines += ['',f'Codex 数据库有 {db["threads"]} 个会话，其中 {db["threads_without_jsonl"]} 个没有现存 JSONL（含压缩归档）；其中 {db["threads_without_any_local_transcript"]} 个在对话数据库中也没有内容。数据库累计计数为 {db["stored_counter_sum_not_added_to_total"]:,}；缺少 JSONL 的会话计数为 {db["without_jsonl_stored_counter_sum_not_added"]:,}。这些计数可能含继承上下文，不并入上表。对话内容另存于 thread_history_1.sqlite。']
     if archive:
