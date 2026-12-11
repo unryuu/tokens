@@ -23,7 +23,7 @@ class PortableBackupTests(unittest.TestCase):
             source.write_text(row, encoding='utf-8')
             with patch.object(backup, 'ROOT', root), patch.object(backup, 'HOME', root), patch.object(backup, 'discover', return_value=([('claude', source)], [])):
                 backup.backup()
-                self.assertEqual(portable.migrate(archive, device, root, daily.collect_history, backup.records), len(row))
+                self.assertEqual(portable.migrate(archive, device, root, daily.collect_history, backup.records), source.stat().st_size)
                 self.assertEqual(portable.migrate(archive, device, root, daily.collect_history, backup.records), 0)
                 portable.configure(root, archive, identity)
                 self.assertEqual(portable.Archive.configured(root)[1], device)

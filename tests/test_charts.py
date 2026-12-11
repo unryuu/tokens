@@ -59,7 +59,7 @@ class ChartDataTests(unittest.TestCase):
             root=Path(directory); base=root/'statistics'; base.mkdir()
             (base/'daily.csv').write_text('date,app,calls,input_output_total_tokens,output_tokens\n2026-12-10,antigravity,3,60,6\n2026-12-10,claude,1,40,4\n')
             (base/'daily-model.csv').write_text('date,app,model,calls,input_output_total_tokens,output_tokens\n2026-12-10,antigravity,gemini-4-neon-low,1,10,1\n2026-12-10,antigravity,gemini-4-neon-high,1,20,2\n2026-12-10,antigravity,claude-opus-5-5-medium,1,30,3\n2026-12-10,claude,claude-opus-5-5,1,40,4\n')
-            data=json.loads(re.search(r'id="usage-data">(.*?)</script>',charts.build_card(root).read_text()).group(1))
+            data=json.loads(re.search(r'id="usage-data">(.*?)</script>',charts.build_card(root).read_text(encoding='utf-8')).group(1))
             models=data['days'][0]['models']
             self.assertEqual(models['gemini-4-neon']['apps']['antigravity']['tokens'],30)
             self.assertEqual(models['claude-opus-5-5']['tokens'],70)
