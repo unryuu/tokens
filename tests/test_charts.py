@@ -65,4 +65,15 @@ class ChartDataTests(unittest.TestCase):
             self.assertEqual(models['claude-opus-5-5']['tokens'],70)
             self.assertEqual(set(models['claude-opus-5-5']['apps']),{'claude','antigravity'})
 
+    def test_tier_grouping_keeps_distinct_families(self):
+        for name in ['gpt-5.6-sol', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.2-sol']:
+            self.assertEqual(charts.model_tier(name), 'GPT Sol')
+        self.assertEqual(charts.model_tier('gpt-6-astra'), 'GPT Astra')
+        self.assertEqual(charts.model_tier('claude-opus-4-7'), 'Claude Opus')
+        self.assertEqual(charts.model_tier('anthropic/claude-4.7-opus-20260416'), 'Claude Opus')
+        self.assertEqual(charts.model_tier('deepseek-v4.1-flash'), 'DeepSeek Flash')
+        self.assertEqual(charts.model_tier('gemini-4-hydrogen'), 'Gemini Hydrogen')
+        self.assertEqual(charts.model_tier('unknown'), 'unknown')
+        self.assertEqual(charts.model_tier('gpt-5.5'), 'gpt-5.5')
+
 if __name__=='__main__':unittest.main()

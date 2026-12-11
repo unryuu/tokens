@@ -39,6 +39,23 @@ def display_model(name):
         return 'claude-opus-5-5'
     return name
 
+def model_tier(name):
+    """Group comparable named model families while retaining unrecognized labels."""
+    import re
+    rules = [
+        (r'gpt-\d+(?:\.\d+)?-(sol|astra|terra|luna)', lambda m: 'GPT ' + m[1].title()),
+        (r'claude-(opus|sonnet|haiku|fable)-\d+(?:-\d+)*(?:-\d{8})?', lambda m: 'Claude ' + m[1].title()),
+        (r'anthropic/claude-\d+(?:\.\d+)?-(opus|sonnet|haiku)-\d{8}', lambda m: 'Claude ' + m[1].title()),
+        (r'gemini-\d+(?:\.\d+)?-(neon|hydrogen|flash|flash-lite)(?:-(?:low|medium|high))?', lambda m: 'Gemini ' + m[1].title()),
+        (r'deepseek-(?:v\d+(?:\.\d+)?-)?(flash|pro)', lambda m: 'DeepSeek ' + m[1].title()),
+        (r'glm-\d+(?:\.\d+)?-(flash)', lambda m: 'GLM ' + m[1].title()),
+    ]
+    for pattern, label in rules:
+        match = re.fullmatch(pattern, name)
+        if match:
+            return label(match)
+    return name
+
 def build_card(root, directory=None):
     """Standalone card with per-app totals and optional per-model breakdown."""
     root=Path(root);days={}
@@ -70,7 +87,8 @@ def build_card(root, directory=None):
     else:
         for day in days.values():
             day['models']={'unknown':{k:day[k] for k in ('tokens','output','calls','apps')}}
-    data={'metric':'input_output_total_tokens','timezone':'UTC+08:00','days':[days[k] for k in sorted(days)]}
+    data={'metric':'input_output_total_tokens','timezone':'UTC+08:00','days':[days[k] for k in sorted(days)],
+          'tiers': {name:model_tier(name) for day in days.values() for name in day['models']}}
     template=Path(__file__).parent/'templates/usage-card.html'
     content=template.read_text(encoding='utf-8').replace('__USAGE_CARD_DATA__',json_for_html(data))
     out=base/'usage-card.html';out.write_text(content,encoding='utf-8')
