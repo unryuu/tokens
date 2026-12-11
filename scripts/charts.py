@@ -30,6 +30,15 @@ def build(root, directory=None):
     build_card(root,directory=base)
     return out
 
+def display_model(name):
+    """Group known reasoning variants for display; preserve raw ledger names."""
+    import re
+    if re.fullmatch(r'gemini-4-(?:neon|hydrogen)(?:-tiered)?-(?:low|medium|high)', name):
+        return re.sub(r'(?:-tiered)?-(?:low|medium|high)$', '', name)
+    if re.fullmatch(r'claude-opus-5-5-(?:low|medium|high)', name):
+        return 'claude-opus-5-5'
+    return name
+
 def build_card(root, directory=None):
     """Standalone card with per-app totals and optional per-model breakdown."""
     root=Path(root);days={}
@@ -48,10 +57,12 @@ def build_card(root, directory=None):
             for r in csv.DictReader(f):
                 if r['date']=='unknown':continue
                 day=days[r['date']]
-                model=day['models'].setdefault(r['model'],{'tokens':0,'output':0,'calls':0,'apps':{}})
+                model=day['models'].setdefault(display_model(r['model']),{'tokens':0,'output':0,'calls':0,'apps':{}})
                 app={'tokens':int(r['input_output_total_tokens']),'output':int(r['output_tokens']),'calls':int(r['calls'])}
-                model['apps'][r['app']]=app
-                for k in ('tokens','output','calls'):model[k]+=app[k]
+                app_total=model['apps'].setdefault(r['app'],{'tokens':0,'output':0,'calls':0})
+                for k in ('tokens','output','calls'):
+                    app_total[k]+=app[k]
+                    model[k]+=app[k]
         for day in days.values():
             for field in ('tokens','output','calls'):
                 if sum(m[field] for m in day['models'].values())!=day[field]:

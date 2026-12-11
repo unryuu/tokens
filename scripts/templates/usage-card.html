@@ -21,7 +21,6 @@
     --line:#82aaf2; --grid:#45443f;
     --app-codex:#55b493; --app-claude:#e08a6b; --app-workbuddy:#ad98e6; --app-codebuddy:#d8b545;
   }
-  :root[data-export-black] { --page:#000; --card:#111; --tile:#252525; --chip:#333; --grid:#333; }
   * { box-sizing:border-box; }
   body { margin:0; min-height:100vh; display:flex; align-items:flex-start; justify-content:center; padding:48px 16px;
     background:var(--page); color:var(--text);
@@ -240,7 +239,7 @@
     const list = Object.entries(s.models).sort((a,b) => b[1].tokens-a[1].tokens || a[0].localeCompare(b[0]));
     const unknown = (s.models.unknown?.tokens || 0) + (s.models.conflicting?.tokens || 0);
     $('[data-model-coverage]').textContent = s.tokens
-      ? `已识别模型 ${((s.tokens-unknown)/s.tokens*100).toFixed(1)}%（按读写 token）。未知或冲突保留在总量中；模型名按日志记录。`
+      ? `已识别模型 ${((s.tokens-unknown)/s.tokens*100).toFixed(1)}%（按读写 token）。未知或冲突保留在总量中；部分模型的推理档位已合并，原始记录保留原名。`
       : '这段时间没有用量。';
     const max = list[0]?.[1].tokens || 1;
     $('[data-models]').innerHTML = list.map(([name,m]) => `
@@ -403,16 +402,13 @@
   const ORDER = ['auto', 'light', 'dark'];
   const system = matchMedia('(prefers-color-scheme: dark)');
   const toggle = $('[data-theme-toggle]');
-  const exportBlack = new URLSearchParams(location.search).get('theme') === 'black';
-  document.documentElement.toggleAttribute('data-export-black', exportBlack);
   let theme = 'auto';
   try { theme = localStorage.getItem('usage-card-theme') || 'auto'; } catch {}
   function applyTheme() {
-    const dark = exportBlack || theme === 'dark' || (theme === 'auto' && system.matches);
+    const dark = theme === 'dark' || (theme === 'auto' && system.matches);
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
     toggle.innerHTML = ICONS[theme];
-    toggle.title = exportBlack ? '主题：黑色导出模式' : '主题：' + LABELS[theme] + '（点击切换）';
-    toggle.disabled = exportBlack;
+    toggle.title = '主题：' + LABELS[theme] + '（点击切换）';
     toggle.setAttribute('aria-label', toggle.title);
   }
   toggle.addEventListener('click', () => {
