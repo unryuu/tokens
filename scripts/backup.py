@@ -19,6 +19,7 @@ import portable
 import daily
 import storage
 import git_stats
+import message_stats
 
 ROOT = Path(__file__).resolve().parents[1]
 HOME = Path.home()
@@ -390,6 +391,12 @@ def usage_report(snapshot, manifest, archive=None, device=None):
     except (OSError, RuntimeError, ValueError, KeyError) as error:
         lines += ['', f'Git 统计生成失败：{error}；对话备份和 token 统计不受影响。']
         print(f'Git 统计生成失败：{error}', file=sys.stderr)
+    try:
+        message_stats.write_report(device or ROOT, snapshot, manifest, records, report_dir, materialize, archive.open if archive else None)
+        lines += ['', '编程 Agent 消息数和字数见 消息统计.md；明确人工、自动消息和来源待确认分别统计。']
+    except (OSError, RuntimeError, ValueError, KeyError) as error:
+        lines += ['', f'消息统计生成失败：{error}；对话备份和 token 统计不受影响。']
+        print(f'消息统计生成失败：{error}', file=sys.stderr)
     for db in db_summary:
         lines += ['',f'Codex 数据库有 {db["threads"]} 个会话，其中 {db["threads_without_jsonl"]} 个没有现存 JSONL（含压缩归档）；其中 {db["threads_without_any_local_transcript"]} 个在对话数据库中也没有内容。数据库累计计数为 {db["stored_counter_sum_not_added_to_total"]:,}；缺少 JSONL 的会话计数为 {db["without_jsonl_stored_counter_sum_not_added"]:,}。这些计数可能含继承上下文，不并入上表。对话内容另存于 thread_history_1.sqlite。']
     if archive:
@@ -413,6 +420,7 @@ def main():
     parser.add_argument('--compact',action='store_true',help='Deduplicate identical old backup files with hardlinks, preserving every snapshot')
     parser.add_argument('--verify', action='store_true', help='Verify latest snapshot without backing up')
     parser.add_argument('--report', action='store_true', help='Recompute latest usage report')
+    parser.add_argument('--messages', action='store_true', help='Count messages in existing backed-up transcripts')
     parser.add_argument('--init-portable', type=Path, help='Migrate this device into an empty portable archive folder')
     parser.add_argument('--attach-portable', type=Path, help='Use an existing archive for this device')
     parser.add_argument('--restore', type=Path, help='Restore into a new directory')
@@ -454,7 +462,7 @@ def main():
         if archive:
             print('U 盘备份已按内容分块去重。');return 0
         print(json.dumps(storage.compact(ROOT,digest)));return 0
-    reading = args.verify or args.report or args.publish_stats or args.restore
+    reading = args.verify or args.report or args.messages or args.publish_stats or args.restore
     if args.snapshot and (not archive or not (args.verify or args.restore) or args.report or args.publish_stats):
         parser.error('--snapshot requires a portable --verify or --restore')
     if args.file and not args.restore:
@@ -481,7 +489,12 @@ def main():
         verify(snapshot, manifest)
     elif args.verify:
         archive.verify([manifest] if args.snapshot else (portable.load(p) for p in portable.snapshots(device)))
-    if not args.verify or args.report:
+    if args.messages:
+        report_dir = ROOT / 'reports' / snapshot.name
+        materialize = archive.materialize if archive else None
+        result = message_stats.write_report(device or ROOT, snapshot, manifest, records, report_dir, materialize, archive.open if archive else None)
+        print(json.dumps({'report': str(report_dir / '消息统计.md'), 'totals': result['totals'], 'read_errors': result['read_errors']}, ensure_ascii=False), flush=True)
+    elif not args.verify or args.report:
         usage_report(snapshot, manifest, archive, device)
     if args.publish_stats:
         if manifest['errors']:raise RuntimeError('Backup contains errors; inspect the local report before publishing')
