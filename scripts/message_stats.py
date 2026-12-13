@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import re
 import daily
+import message_model
 
 APPS = {'codex', 'claude', 'workbuddy', 'codebuddy', 'antigravity'}
 SYSTEM_PREFIX = re.compile(r'^\s*(?:<task-notification\b|<teammate-message\b|<system-reminder\b|<local-command-|<command-name>|<command-message>|<user-prompt-submit-hook|<environment_context>|# AGENTS\.md instructions)', re.I)
@@ -125,45 +126,144 @@ def collect_history(root, snapshot, manifest, read_records, materialize=None, op
                         if candidate is None:
                             continue
                         kind, timestamp, identity, text = candidate
+                        # Keep the original identity stable across versions of the renderer.
                         key = hashlib.sha256(json.dumps(identity, ensure_ascii=False, sort_keys=True).encode('utf-8')).hexdigest()
-                        event = {'category': kind, 'app': app, 'date': daily.day(timestamp), 'characters': sum(not c.isspace() for c in text)}
-                        # Explicit source metadata takes precedence over uncertain old copies.
-                        if key not in events or (events[key]['category'] == 'uncertain' and kind != 'uncertain'):
-                            events[key] = event
+                        text = re.sub(r'<in-app-browser-context\b.*?</in-app-browser-context>', '', text, flags=re.S).strip()
+                        if app == 'antigravity':
+                            body = re.search(r'<USER_REQUEST>(.*?)</USER_REQUEST>', text, re.S)
+                            if body:
+                                text = body[1].strip()
+                            elif '<USER_REQUEST>' in text:
+                                text = text.split('<USER_REQUEST>',1)[1].split('<ADDITIONAL_METADATA>',1)[0].strip()
+                        if not text:
+                            continue
+                        eligible = (kind == 'uncertain' and (app == 'codex' or
+                                    (app == 'antigravity' and '/antigravity/brain/' in source.lower()))
+                                    and not text.startswith('<') and not row.get('truncated_fields')
+                                    and not (len(text)>=200 and re.search('只读|禁止|输出|先读|用户|工作目录|任务目标', text)))
+                        rank = (kind == 'human', kind == 'automated', not row.get('truncated_fields'), len(text))
+                        if key not in events or rank > events[key]['rank']:
+                            events[key] = dict(category=kind, app=app, date=daily.day(timestamp),
+                                               characters=sum(not c.isspace() for c in text),
+                                               han=len(re.findall('[一-鿿]', text)), text=text, rank=rank,
+                                               train=not SYSTEM_PREFIX.match(text), eligible=eligible)
             except (OSError, RuntimeError, ValueError, KeyError) as error:
                 skipped[app] += 1
                 errors.append({'path': str(path), 'error': str(error)})
-    return events, errors, dict(skipped)
+    trained = message_model.estimate(events)
+    for event in events.values():
+        for field in ('text', 'rank', 'train', 'eligible'):
+            del event[field]
+    return events, errors, dict(skipped), trained
+
+
+LABELS = {'human':'明确人工', 'likely':'疑似人工', 'automated':'自动任务或代理消息', 'uncertain':'来源待确认'}
+FIELDS = {'category', 'app', 'date', 'characters', 'han'}
+PRIORITY = {'uncertain':0, 'likely':1, 'human':3, 'automated':2}
+
+
+def combine(events, incoming):
+    for key, event in incoming.items():
+        if (not re.fullmatch('[a-f0-9]{64}', key) or not isinstance(event, dict)
+                or set(event) != FIELDS or event['app'] not in APPS
+                or event['category'] not in LABELS
+                or not re.fullmatch(r'unknown|\d{4}-\d{2}-\d{2}', event['date'])
+                or any(type(event[f]) is not int for f in ('han','characters'))
+                or not 0 <= event['han'] <= event['characters']):
+            raise ValueError('Invalid message ledger entry')
+        def rank(e):
+            return PRIORITY[e['category']], e['characters'], e['han'], e['date'], e['app']
+        if key not in events or rank(event) > rank(events[key]):
+            events[key] = event
+
+
+def read_ledger(path):
+    data = json.loads(path.read_text(encoding='utf-8'))
+    if data.get('version') != 1 or not isinstance(data.get('events'), dict):
+        raise ValueError('Incompatible message ledger')
+    events = {}
+    combine(events, data['events'])
+    return events
+
+
+def write_json(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix('.json.tmp')
+    temp.write_text(json.dumps(data, ensure_ascii=False, sort_keys=True, indent=2)+'\n', encoding='utf-8')
+    temp.replace(path)
+
+
+def export(root, report_dir):
+    events = read_ledger(report_dir/'message-events.json')
+    path = root/'statistics/devices'/daily.local_device(root)['device_id']/'message-events.json'
+    previous = read_ledger(path) if path.exists() else {}
+    previous.update(events)
+    write_json(path, dict(version=1, events=previous))
+    merge(root)
+    return path
+
+
+def summarize(events):
+    def count(rows):
+        return dict(messages=len(rows), **{f:sum(e[f] for e in rows) for f in ('characters','han')})
+    return {name:count([e for e in events.values() if e['category'] in kinds])
+            for name,kinds in [('conservative',('human',)), ('estimated',('human','likely'))]}
+
+
+def describe(summary):
+    return [f"{label} {v['messages']:,} 条，{v['characters']:,} 字符，其中汉字 {v['han']:,} 个。"
+            for label,v in [('保守',summary['conservative']), ('估计',summary['estimated'])]]
+
+
+def merge(root, local=None):
+    events = {}
+    paths = sorted((root/'statistics/devices').glob('*/message-events.json'))
+    current = daily.local_device(root)['device_id'] if local is not None else None
+    duplicates = 0
+    for path in paths:
+        incoming = read_ledger(path)
+        if path.parent.name == current:
+            for key in local:
+                incoming.pop(key, None)
+        duplicates += len(events.keys() & incoming.keys())
+        combine(events, incoming)
+    if local is not None:
+        duplicates += len(events.keys() & local.keys())
+        combine(events, local)
+    devices = len({p.parent.name for p in paths} | ({current} if current else set()))
+    result = dict(devices=devices, duplicates=duplicates, **summarize(events))
+    if local is None and paths:
+        write_json(root/'statistics/message-summary.json', result)
+    return result
 
 
 def write_report(root, snapshot, manifest, read_records, report_dir, materialize=None, open_entry=None):
-    events, errors, skipped = collect_history(root, snapshot, manifest, read_records, materialize, open_entry)
-    totals = collections.defaultdict(lambda: collections.Counter())
-    daily_totals = collections.defaultdict(lambda: collections.Counter())
-    for event in events.values():
-        key = (event['category'], event['app']); totals[key]['messages'] += 1; totals[key]['characters'] += event['characters']
-        key = (event['date'], event['category'], event['app']); daily_totals[key]['messages'] += 1; daily_totals[key]['characters'] += event['characters']
-    result = {'snapshot': snapshot.name, 'totals': [{'category': k[0], 'app': k[1], **v} for k, v in sorted(totals.items())],
-              'daily': [{'date': k[0], 'category': k[1], 'app': k[2], **v} for k, v in sorted(daily_totals.items())],
-              'read_errors': len(errors), 'skipped_files_by_app': skipped}
-    report_dir.mkdir(parents=True, exist_ok=True)
-    (report_dir / 'message-statistics.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
-    labels = {'human': '明确人工', 'automated': '自动任务或代理消息', 'uncertain': '来源待确认'}
-    combined = collections.defaultdict(collections.Counter)
+    events, errors, skipped, trained = collect_history(root, snapshot, manifest, read_records, materialize, open_entry)
+    totals = collections.defaultdict(collections.Counter)
+    days = collections.defaultdict(collections.Counter)
+    for e in events.values():
+        key = (e['category'], e['app'])
+        for counter in (totals[key], days[(e['date'],)+key]):
+            counter.update(messages=1, characters=e['characters'], han=e['han'])
+    combined = merge(report_dir.parent.parent if report_dir.parent.name == 'reports' else root, events)
+    result = dict(snapshot=snapshot.name, local=summarize(events), combined=combined, trained=trained,
+                  totals=[dict(category=k[0],app=k[1],**v) for k,v in sorted(totals.items())],
+                  daily=[dict(date=k[0],category=k[1],app=k[2],**v) for k,v in sorted(days.items())],
+                  read_errors=len(errors), skipped_files_by_app=skipped)
+    write_json(report_dir/'message-statistics.json',result)
+    if not errors:
+        write_json(report_dir/'message-events.json',dict(version=1,events=events))
+    lines = ['# 编程 Agent 消息统计','','## 本机备份','',*describe(result['local']),'',
+             f"## 本机与已导入消息账本合计（{combined['devices']} 台，去重 {combined['duplicates']:,} 条）",
+             '',*describe(combined),'','## 本机明细','',
+             '| 分类 | 软件 | 消息数 | 字符数 | 汉字 |','|---|---|---:|---:|---:|']
     for row in result['totals']:
-        combined[row['category']]['messages'] += row['messages']
-        combined[row['category']]['characters'] += row['characters']
-    lines = ['# 编程 Agent 消息统计', '', '范围：本机已有备份及保留的历史版本；并非所有电脑。', '']
-    for category in ('human', 'automated', 'uncertain'):
-        values = combined[category]
-        lines.append(f"{labels[category]}：{values['messages']:,} 条，{values['characters']:,} 字符。")
-    lines += ['', '| 来源分类 | 软件 | 消息数 | 字符数 |', '|---|---|---:|---:|']
-    for row in result['totals']:
-        lines.append(f"| {labels[row['category']]} | {row['app']} | {row['messages']:,} | {row['characters']:,} |")
-    lines += ['', '字符数按非空白 Unicode 字符计算，包含标点、英文和数字；图片及附件内容不计。',
-              '明确人工仅计有人工来源标记的记录；自动任务、代理间消息单列，来源不明不并入明确人工。',
-              '部分软件不记录来源，或者无法可靠识别转发与自动启动；旧版、其他软件和未备份会话可能缺失。',
-              '相同消息按记录身份去重；导入或改写后缺少相同身份时可能重复。日志正文不写入本报告。',
-              f'读取异常：{len(errors)}。逐日统计见 message-statistics.json。', '']
-    (report_dir / '消息统计.md').write_text('\n'.join(lines), encoding='utf-8')
+        lines.append(f"| {LABELS[row['category']]} | {row['app']} | {row['messages']:,} | {row['characters']:,} | {row['han']:,} |")
+    lines += ['', '保守只计明确人工，估计另加疑似人工。按发送来源统计，可能包含粘贴内容。文风判断可能误分。',
+              '字符包含标点、英文、数字，排除空白。汉字按基本汉字区统计。按消息身份去重，重写身份的副本可能重复。',
+              '只有 Token 数据的设备未计入。逐日明细见 message-statistics.json。',
+              f'读取异常 {len(errors)}。']
+    if not trained:
+        lines.append('本机训练样本不足或没有适合估计的消息，本机估计与保守相同。')
+    (report_dir/'消息统计.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
     return result

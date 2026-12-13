@@ -391,9 +391,10 @@ def usage_report(snapshot, manifest, archive=None, device=None):
     except (OSError, RuntimeError, ValueError, KeyError) as error:
         lines += ['', f'Git 统计生成失败：{error}；对话备份和 token 统计不受影响。']
         print(f'Git 统计生成失败：{error}', file=sys.stderr)
+    message_result = None
     try:
-        message_stats.write_report(device or ROOT, snapshot, manifest, records, report_dir, materialize, archive.open if archive else None)
-        lines += ['', '编程 Agent 消息数和字数见 消息统计.md；明确人工、自动消息和来源待确认分别统计。']
+        message_result = message_stats.write_report(device or ROOT, snapshot, manifest, records, report_dir, materialize, archive.open if archive else None)
+        lines += ['', '编程 Agent 消息数和字数见 消息统计.md；含本机及跨设备去重的保守和估计数字。']
     except (OSError, RuntimeError, ValueError, KeyError) as error:
         lines += ['', f'消息统计生成失败：{error}；对话备份和 token 统计不受影响。']
         print(f'消息统计生成失败：{error}', file=sys.stderr)
@@ -403,6 +404,7 @@ def usage_report(snapshot, manifest, archive=None, device=None):
         lines = [line.replace('原文按源路径存放在快照 files/ 下', '原文分块保存在 U 盘，可使用 --restore 恢复') for line in lines]
     (report_dir / '报告.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
     print(json.dumps({'report':str(report_dir),'tokens':result['observed_total_tokens'], 'usage':result['usage'], 'codex_database':db_summary},ensure_ascii=False),flush=True)
+    result["messages"] = message_result
     return result
 
 
@@ -439,7 +441,8 @@ def main():
                           'report': str(destination)}, ensure_ascii=False))
         return 0
     if args.merge_stats:
-        print(json.dumps(daily.merge(ROOT)));return 0
+        print(json.dumps({**daily.merge(ROOT), "messages": message_stats.merge(ROOT)}))
+        return 0
     if args.init_portable or args.attach_portable:
         identity = daily.local_device(ROOT)['device_id']
         if args.init_portable:
@@ -493,12 +496,26 @@ def main():
         report_dir = ROOT / 'reports' / snapshot.name
         materialize = archive.materialize if archive else None
         result = message_stats.write_report(device or ROOT, snapshot, manifest, records, report_dir, materialize, archive.open if archive else None)
-        print(json.dumps({'report': str(report_dir / '消息统计.md'), 'totals': result['totals'], 'read_errors': result['read_errors']}, ensure_ascii=False), flush=True)
+        print(json.dumps({'report': str(report_dir / '消息统计.md'), 'local': result['local'], 'combined': result['combined'], 'totals': result['totals'], 'read_errors': result['read_errors']}, ensure_ascii=False), flush=True)
+        if result['read_errors']:
+            return 1
     elif not args.verify or args.report:
-        usage_report(snapshot, manifest, archive, device)
+        message_result = usage_report(snapshot, manifest, archive, device)["messages"]
     if args.publish_stats:
         if manifest['errors']:raise RuntimeError('Backup contains errors; inspect the local report before publishing')
-        print('Published sanitized statistics locally:',daily.export(ROOT))
+        if args.messages:
+            print('Published message statistics locally:', message_stats.export(ROOT, report_dir))
+        else:
+            print('Published sanitized statistics locally:',daily.export(ROOT))
+            folder = ROOT / 'reports' / snapshot.name
+            materialize = archive.materialize if archive else None
+            if args.verify and not args.report:
+                result = message_stats.write_report(device or ROOT, snapshot, manifest, records, folder, materialize, archive.open if archive else None)
+            else:
+                result = message_result
+            if not result or result['read_errors']:
+                raise RuntimeError('Message report incomplete; message export skipped')
+            print('Published message statistics locally:', message_stats.export(ROOT, folder))
     if manifest['errors']:
         print(json.dumps(manifest['errors'],ensure_ascii=False),file=sys.stderr)
         return 1

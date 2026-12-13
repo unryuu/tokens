@@ -51,7 +51,13 @@ Antigravity 桌面版和 `agy` 默认备份各自的会话库、摘要库与 `br
 
 ## 消息统计
 
-备份或 `--report` 时读取现有及保留历史快照，生成私有的 `消息统计.md` 和 `message-statistics.json`；`--messages` 仅重算已有备份。按 Codex、Claude、Antigravity、WorkBuddy / CodeBuddy 已识别的日志格式提取文本，排除工具返回、环境注入和非用户内容，同一记录身份去重。按来源标记分开统计明确人工、自动任务或代理消息、来源待确认；Antigravity、WorkBuddy 和缺少人工来源标记的旧日志计入待确认。已识别的自动化和代理间消息不计入人工。无法识别的伪装或转发可能误分，未识别的格式不计入。字符数为非空白 Unicode 字符，包含标点、数字及英文，图片和附件内容不计。报告仅在本机，不包含消息正文，不自动跨机合并。
+普通备份、`--report` 和 `--messages` 都会更新私有报告 `reports/<快照>/消息统计.md`，列出本机和跨设备去重后的消息数、非空白字符数和基本汉字数。保守只计明确人工，估计另加疑似人工。按发送来源统计，包含手动粘贴。自动消息和待确认消息均不计入两档。优先读取完整的 Antigravity 请求，剔除附加信息和 Codex 浏览器上下文。
+
+估计在本机用有来源标记的消息训练字符 TF-IDF 逻辑回归，每类至少 20 条。仅补充高分的 Codex 和 Antigravity 桌面端消息，跳过疑似任务长文和标签开头的内容。文风可能误判，样本不足时两档相同。不同设备上的训练结果可能不同。
+
+在每台电脑已有备份的项目目录运行 `python3 scripts/backup.py --messages --publish-stats`（Windows 可用 `py -3` 替代 `python3`），只重算并导出消息账本。单用 `--publish-stats` 同时导出 Token 和消息。保留各机原有 `.local/device.json`。将各自的 `statistics/devices/<设备ID>/message-events.json` 私下同步到汇总电脑同路径，运行 `--merge-stats` 更新 `statistics/message-summary.json`，或运行 `--messages` 查看含本机记录的中文报告。仅有 Token 账本的设备不参与消息合计。
+
+账本只含版本、消息身份哈希、日期、软件、来源分类和计数，不含正文或训练参数。相同身份计一次，明确人工优先于代理副本，已知自动优先于推测。身份被改写的副本可能重复。账本仍含个人活动信息，不自动上传，不提交到公开仓库。
 
 ## 每次备份后的清理
 
