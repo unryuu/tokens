@@ -23,6 +23,10 @@ Windows 的安装目标改为 `.venv\Scripts\python.exe`。如果本机没有 uv
 
 `app` 为 claude / codex / workbuddy / codebuddy / antigravity 时进入对应解析器，其他标签只备份。遇到新格式，先检查记录结构再扩充解析器及测试，不能把所有 `usage` 字段简单相加。不要用文件修改日期代替调用日期。
 
+OpenCode 默认探测 `~/.local/share/opencode` 和 `XDG_DATA_HOME/opencode`。从在线 SQLite 读取会话、消息、片段和指令等表，另存 tool-output。快照仅供查阅和统计，不含账户凭据表，不能直接覆盖应用数据库。旧版 storage 和 message/part 仅归档。
+
+OpenCode 2.5.1 的 session_message 按消息 ID 去重。助手回复和上下文压缩有用量才计入，输入加缓存读写，输出加独立推理。会话汇总可能含明细以外的消耗，不另加。主会话有 displayText 的用户消息计入估计，子会话、已识别的自动任务和系统提示剔除，缺少显示文本的来源待确认。模型保留 free/fast 后缀，档位合并同系列。
+
 Antigravity 桌面版和 `agy` 默认备份各自的会话库、摘要库与 `brain` 会话附件。统计只读取顶层 transcript / transcript_full 中已完成的模型回复，用日志的 `created_at` 和模型名归类，输入量包含独立记录的缓存读取。按原始会话 UUID 和步骤号去重。迁移或补扫旧副本时保留原始会话目录结构；数据库及分块日志保留为备份，统计以顶层日志覆盖范围为准。
 
 ## U 盘增量备份

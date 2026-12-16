@@ -17,6 +17,7 @@ import time
 import tempfile
 import portable
 import daily
+import opencode_db
 import storage
 import git_stats
 import message_stats
@@ -109,8 +110,11 @@ def discover():
                     ['chatsessions', 'chat_sessions', '/tasks/', '/conversations/'])) or p.name in {
                         'state.vscdb', 'session-store.db', 'agent-host.db'}:
                     found.setdefault(str(p.resolve()), ('editor-chat', p))
-    for base in ['.cursor/chats', '.continue/sessions', '.local/share/opencode/storage',
-                 '.local/share/opencode/opencode.db', '.aider.chat.history.md']:
+    for base in {HOME / '.local/share', Path(os.getenv('XDG_DATA_HOME') or HOME / '.local/share')}:
+        add('opencode', base / 'opencode/opencode.db')
+        add('other-agent', base / 'opencode/storage')
+        add('other-agent', base / 'opencode/tool-output')
+    for base in ['.cursor/chats', '.continue/sessions', '.aider.chat.history.md']:
         add('other-agent', HOME / base)
     config = ROOT / 'local-sources.json'
     if config.exists():
@@ -121,6 +125,9 @@ def discover():
 
 def copy_file(source, target):
     target.parent.mkdir(parents=True, exist_ok=True)
+    if source.name == 'opencode.db':
+        opencode_db.snapshot(source, target)
+        return 'opencode-chat-tables', False
     if source.suffix in {'.sqlite', '.db', '.vscdb'}:
         try:
             connection = sqlite3.connect(source.resolve().as_uri() + '?mode=ro', uri=True, timeout=10)

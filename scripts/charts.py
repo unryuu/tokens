@@ -47,7 +47,7 @@ def model_tier(name):
         (r'claude-(opus|sonnet|haiku|fable)-\d+(?:-\d+)*(?:-\d{8})?', lambda m: 'Claude ' + m[1].title()),
         (r'anthropic/claude-\d+(?:\.\d+)?-(opus|sonnet|haiku)-\d{8}', lambda m: 'Claude ' + m[1].title()),
         (r'gemini-\d+(?:\.\d+)?-(neon|hydrogen|flash|flash-lite)(?:-(?:low|medium|high))?', lambda m: 'Gemini ' + m[1].title()),
-        (r'deepseek-(?:v\d+(?:\.\d+)?-)?(flash|pro)', lambda m: 'DeepSeek ' + m[1].title()),
+        (r'deepseek-(?:v\d+(?:\.\d+)?-)?(flash|pro)(?:-fast|-free)?', lambda m: 'DeepSeek ' + m[1].title()),
         (r'glm-\d+(?:\.\d+)?-(flash)', lambda m: 'GLM ' + m[1].title()),
     ]
     for pattern, label in rules:

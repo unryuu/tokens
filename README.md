@@ -56,7 +56,8 @@ python3 -m unittest discover -s tests
 | Claude Code、Codex | 常见会话、归档、相关数据库 | 支持已识别的 usage 格式 |
 | WorkBuddy / CodeBuddy | 会话、trace、相关元数据 | 支持会话 usage，trace 不重复计数 |
 | Gemini / Qwen、Antigravity、豆包工作模式 | 常见存储路径 | 目前只备份 |
-| VS Code / Cursor / Windsurf、Continue / OpenCode / Aider | 常见会话或数据库 | 目前只备份 |
+| OpenCode | 会话表及工具输出 | 2.5.1 支持逐日、按模型用量及发言估计，见 [口径](WORKFLOW.md#第一次使用) |
+| VS Code / Cursor / Windsurf、Continue / Aider | 常见会话或数据库 | 目前只备份 |
 
 终端、编辑器、桌面端、不同 provider 可能共享记录，也可能使用不同 profile。扫描器探测常见路径、`CODEX_HOME`、`CLAUDE_CONFIG_DIR` 和同名前缀目录；通过被忽略的 `local-sources.json` 补充自定义目录、迁移副本和备份区。WSL 要单独扫描。扫描命中目录不代表其中所有格式都能统计，具体覆盖情况以本地报告为准。
 

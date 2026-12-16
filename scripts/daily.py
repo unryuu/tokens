@@ -8,10 +8,11 @@ import json
 from pathlib import Path
 import platform
 import uuid
+import opencode_db
 
 TZ = dt.timezone(dt.timedelta(hours=8))
 FIELDS = ['input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens', 'total_tokens']
-USAGE_APPS = {'claude', 'codex', 'workbuddy', 'codebuddy', 'antigravity'}
+USAGE_APPS = {'claude', 'codex', 'workbuddy', 'codebuddy', 'antigravity', 'opencode'}
 ANTIGRAVITY_TRANSCRIPTS = {'transcript.jsonl', 'transcript_full.jsonl'}
 LEGACY_EVENT_FIELDS = ['event_id', 'date', 'app'] + FIELDS
 EVENT_FIELDS = ['event_id', 'date', 'app', 'model'] + FIELDS
@@ -110,7 +111,10 @@ def collect(snapshot, manifest, read_records, materialize=None, open_entry=None)
             yield from read_records(snapshot / entry['path'], errors, stream=open_entry(entry))
             return
         with materialize(snapshot, entry) as path:
-            yield from read_records(path, errors)
+            if opencode_db.is_database(entry):
+                yield from opencode_db.records(path, errors)
+            else:
+                yield from read_records(path, errors)
 
     events = {}; errors = []; coverage = collections.Counter(); codex_ids = set()
     import_ids = set()
@@ -122,8 +126,10 @@ def collect(snapshot, manifest, read_records, materialize=None, open_entry=None)
     coverage['claude_imported_codex_threads'] = len(import_ids)
     for entry in manifest['files']:
         p = snapshot / entry['path']; app = entry['app']
-        if app not in USAGE_APPS: continue
-        if not p.name.endswith(('.jsonl', '.jsonl.zst')) or '/traces/' in str(entry['source']).replace('\\','/'): continue
+        if opencode_db.is_database(entry):
+            app = 'opencode'
+        elif app not in USAGE_APPS or app == 'opencode': continue
+        elif not p.name.endswith(('.jsonl', '.jsonl.zst')) or '/traces/' in str(entry['source']).replace('\\','/'): continue
         antigravity_id = antigravity_session(entry['source']) if app == 'antigravity' else None
         if app == 'antigravity' and antigravity_id is None: continue
         previous = {}; current_model = UNKNOWN_MODEL
@@ -207,8 +213,9 @@ def collect_history(root, snapshot, manifest, read_records, materialize=None, op
         older = json.loads(path.read_text(encoding='utf-8'))
         selected = []
         for entry in older['files']:
-            if entry['app'] not in USAGE_APPS:continue
-            if not entry['path'].endswith(('.jsonl','.jsonl.zst')):continue
+            if not opencode_db.is_database(entry):
+                if entry['app'] not in USAGE_APPS:continue
+                if not entry['path'].endswith(('.jsonl','.jsonl.zst')):continue
             identity = file_identity(entry)
             if entry['app'] == 'antigravity' and identity[1] is None: continue
             if identity in seen:continue

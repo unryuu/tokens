@@ -6,9 +6,10 @@ import json
 from pathlib import Path
 import re
 import daily
+import opencode_db
 import message_model
 
-APPS = {'codex', 'claude', 'workbuddy', 'codebuddy', 'antigravity'}
+APPS = {'codex', 'claude', 'workbuddy', 'codebuddy', 'antigravity', 'opencode'}
 SYSTEM_PREFIX = re.compile(r'^\s*(?:<task-notification\b|<teammate-message\b|<system-reminder\b|<local-command-|<command-name>|<command-message>|<user-prompt-submit-hook|<environment_context>|# AGENTS\.md instructions)', re.I)
 
 
@@ -23,6 +24,14 @@ def text_blocks(value):
 def classify(row, app, session, source_kind):
     """Return (classification, timestamp, identity, text), or None for non-message records."""
     typ = row.get('type')
+    if app == 'opencode':
+        text = text_blocks(row.get('text'))
+        if not text.strip():
+            return None
+        kind = 'likely' if row['displayed'] else 'uncertain'
+        if row['automated'] or SYSTEM_PREFIX.match(text):
+            kind = 'automated'
+        return kind, row['timestamp'], [app, row['id']], text
     if app == 'codex':
         payload = row.get('payload') or {}
         if typ != 'response_item' or payload.get('type') != 'message' or payload.get('role') != 'user':
@@ -91,7 +100,9 @@ def collect_history(root, snapshot, manifest, read_records, materialize=None, op
     for folder, manifest in manifests:
         for entry in manifest['files']:
             app = entry.get('app'); path = folder / entry['path']; source = str(entry.get('source', '')).replace('\\', '/')
-            if app not in APPS or not path.name.endswith(('.jsonl', '.jsonl.zst')) or '/traces/' in source:
+            if opencode_db.is_database(entry):
+                app = 'opencode'
+            elif app not in APPS or app == 'opencode' or not path.name.endswith(('.jsonl', '.jsonl.zst')) or '/traces/' in source:
                 continue
             if app == 'codex' and not path.name.startswith('rollout-'):
                 continue
@@ -115,7 +126,9 @@ def collect_history(root, snapshot, manifest, read_records, materialize=None, op
                     cm = local_file()
                 with cm as (resolved, stream):
                     source_kind = None
-                    for row in read_records(resolved, errors, stream=stream):
+                    rows = (opencode_db.records(resolved, errors, prompts=True) if app == 'opencode'
+                            else read_records(resolved, errors, stream=stream))
+                    for row in rows:
                         if app == 'codex' and row.get('type') == 'session_meta':
                             payload = row.get('payload') or {}; session = payload.get('id') or payload.get('session_id') or session
                             source_kind = payload.get('thread_source')
@@ -264,6 +277,6 @@ def write_report(root, snapshot, manifest, read_records, report_dir, materialize
               '只有 Token 数据的设备未计入。逐日明细见 message-statistics.json。',
               f'读取异常 {len(errors)}。']
     if not trained:
-        lines.append('本机训练样本不足或没有适合估计的消息，本机估计与保守相同。')
+        lines.append('本机未运行文风分类，估计数仍包含按来源识别的疑似人工消息。')
     (report_dir/'消息统计.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
     return result

@@ -11,7 +11,7 @@
     --h1:#b9cff4; --h2:#8aafec; --h3:#5a8ce2; --h4:#2b64d2;
     --bar:#5a8ce2; --tip:#141413; --tip-text:#faf9f5;
     --line:#2b64d2; --grid:#dddbd3;
-    --app-codex:#3f9b7e; --app-claude:#d97757; --app-workbuddy:#9a82d4; --app-codebuddy:#c9a227;
+    --app-opencode:#367abd; --app-codex:#3f9b7e; --app-claude:#d97757; --app-workbuddy:#9a82d4; --app-codebuddy:#c9a227;
   }
   :root[data-theme="dark"] {
     --page:#262624; --card:#30302e; --tile:#3d3d3a; --chip:#454541;
@@ -19,7 +19,7 @@
     --h1:#2c4677; --h2:#3c62a6; --h3:#5283d6; --h4:#82aaf2;
     --bar:#5283d6; --tip:#faf9f5; --tip-text:#141413;
     --line:#82aaf2; --grid:#45443f;
-    --app-codex:#55b493; --app-claude:#e08a6b; --app-workbuddy:#ad98e6; --app-codebuddy:#d8b545;
+    --app-opencode:#72b5ef; --app-codex:#55b493; --app-claude:#e08a6b; --app-workbuddy:#ad98e6; --app-codebuddy:#d8b545;
   }
   * { box-sizing:border-box; }
   body { margin:0; min-height:100vh; display:flex; align-items:flex-start; justify-content:center; padding:48px 16px;
@@ -115,7 +115,7 @@
 (() => {
   const data = JSON.parse(document.getElementById('usage-data').textContent);
   const $ = s => document.querySelector(s);
-  const NAMES = {claude:'Claude', codex:'Codex', workbuddy:'WorkBuddy', codebuddy:'CodeBuddy', antigravity:'Antigravity'};
+  const NAMES = {claude:'Claude', codex:'Codex', workbuddy:'WorkBuddy', codebuddy:'CodeBuddy', antigravity:'Antigravity', opencode:'OpenCode'};
   const color = app => `var(--app-${app}, var(--bar))`;
   const esc = value => String(value).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const modelLabel = model => model === 'unknown' ? '未知模型' : model === 'conflicting' ? '模型信息冲突' : model;
