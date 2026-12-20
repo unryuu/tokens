@@ -92,3 +92,7 @@ python3 -m unittest discover -s tests
 ### 软件
 
 ![软件：各 agent 的用量和占比](examples/apps.png)
+
+## 授权范围
+
+原创工具、测试和工作流文档采用 [MITNC-1.0](LICENSE)。示例图片仅获准在此展示，个人数据、对话、备份和用量记录均不在授权范围内。
