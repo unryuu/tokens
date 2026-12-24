@@ -78,12 +78,19 @@ class BackupTests(unittest.TestCase):
                     self.assertEqual(copy.execute('select body from messages').fetchone()[0],'original conversation')
             finally:c.close()
 
-    @unittest.skipUnless(shutil.which('zstd'), 'zstd not installed')
     def test_compressed_jsonl_is_read_without_modifying_archive(self):
         with tempfile.TemporaryDirectory() as directory:
             archive=Path(directory)/'old.jsonl.zst'
-            result=subprocess.run(['zstd','-q','-c'],input=b'{"type":"user"}\n',capture_output=True,check=True)
-            archive.write_bytes(result.stdout)
+            raw = b'{"type":"user"}\n'
+            if shutil.which('zstd'):
+                archive.write_bytes(subprocess.run(['zstd','-q','-c'], input=raw,
+                                                   capture_output=True, check=True).stdout)
+            else:
+                try:
+                    import zstandard
+                except ImportError:
+                    self.skipTest('zstd or zstandard required')
+                archive.write_bytes(zstandard.ZstdCompressor().compress(raw))
             before=b.digest(archive)
             self.assertEqual(list(b.records(archive,[])),[{'type':'user'}])
             self.assertEqual(b.digest(archive),before)
