@@ -6,7 +6,7 @@
 
 ## 第一次使用
 
-用户让你参考本仓库备份时，先 clone / pull `https://github.com/unryuu/tokens`，检查工作区改动，不覆盖用户的修改。阅读 README；不要创建或改写 AGENTS.md。备份、统计和本地可视化可直接执行，**提交/上传统计必须获得用户授权**。本公共仓库提供工具；个人统计默认被忽略，不向上游提交个人账本。
+用户已提供解压后的项目时，直接用当前目录，跳过 GitHub 下载、更新和推送。通过 GitHub 获取项目时，先 clone / pull `https://github.com/unryuu/tokens`，检查工作区改动，不覆盖用户的修改。阅读 README；不要创建或改写 AGENTS.md。备份、统计和本地可视化可直接执行，**提交/上传统计必须获得用户授权**。本公共仓库提供工具；个人统计默认被忽略，不向上游提交个人账本。
 
 确认 Python 3.9+。macOS 使用 `python3`，Windows 使用 `py -3`；已有 `.venv` 时优先用它。若 `.jsonl.zst` 无法解压，先查 `zstd` 命令和 Python 内置 `compression.zstd`，否则在项目虚拟环境安装可选依赖，不改系统 Python：
 
